@@ -37,26 +37,41 @@ make install
 
 ### With Docker
 
-1. Copy `.env.example` to `.env` and fill in your credentials:
+1. Build the image:
 
 ```bash
-cp .env.example .env
+docker build -t wst-dokploy-mcp:latest .
 ```
 
-2. Build the image:
-
-```bash
-docker compose build
-```
-
-3. Configure your IDE MCP client to run the container via `stdio`:
+2. Configure your IDE MCP client to run the container via `stdio`, passing the credentials directly in `env`:
 
 ```json
 {
   "mcpServers": {
     "wst-dokploy": {
       "command": "docker",
-      "args": ["compose", "-f", "/path/to/wst-dokploy-mcp/docker-compose.yml", "run", "--rm", "-i", "wst-dokploy-mcp"]
+      "args": [
+        "run",
+        "-i",
+        "--rm",
+        "-e", "GITHUB_TOKEN",
+        "-e", "DOKPLOY_URL",
+        "-e", "DOKPLOY_API_KEY",
+        "-e", "CLOUDFLARE_API_TOKEN",
+        "-e", "CLOUDFLARE_ZONE_ID",
+        "-e", "CLOUDFLARE_BASE_DOMAIN",
+        "-e", "SERVER_PUBLIC_IP",
+        "wst-dokploy-mcp:latest"
+      ],
+      "env": {
+        "GITHUB_TOKEN": "ghp_...",
+        "DOKPLOY_URL": "https://dokploy.example.com",
+        "DOKPLOY_API_KEY": "...",
+        "CLOUDFLARE_API_TOKEN": "...",
+        "CLOUDFLARE_ZONE_ID": "...",
+        "CLOUDFLARE_BASE_DOMAIN": "example.com",
+        "SERVER_PUBLIC_IP": "203.0.113.10"
+      }
     }
   }
 }
