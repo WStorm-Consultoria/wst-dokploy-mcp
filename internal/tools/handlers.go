@@ -1,0 +1,261 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/seu-usuario/wst-dokploy-mcp/internal/cloudflare"
+	"github.com/seu-usuario/wst-dokploy-mcp/internal/config"
+	"github.com/seu-usuario/wst-dokploy-mcp/internal/dokploy"
+	"github.com/seu-usuario/wst-dokploy-mcp/internal/github"
+)
+
+var (
+	nonSlugChars    = regexp.MustCompile(`[^a-z0-9-]+`)
+	multiHyphens    = regexp.MustCompile(`-{2,}`)
+	validDNSLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+// Handler holds the service clients and configuration for MCP tool execution.
+type Handler struct {
+	cfg *config.Config
+	gh  *github.Client
+	dp  *dokploy.Client
+	cf  *cloudflare.Client
+}
+
+// NewHandler creates a new MCP tool handler.
+func NewHandler(cfg *config.Config, gh *github.Client, dp *dokploy.Client, cf *cloudflare.Client) *Handler {
+	return &Handler{
+		cfg: cfg,
+		gh:  gh,
+		dp:  dp,
+		cf:  cf,
+	}
+}
+
+// RegisterAll registers all MCP tools on the provided MCPServer.
+func (h *Handler) RegisterAll(s *server.MCPServer) {
+	s.AddTool(
+		mcp.NewTool("github_create_repo",
+			mcp.WithDescription("Create a new GitHub repository"),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Repository name")),
+			mcp.WithString("description", mcp.Description("Repository description")),
+			mcp.WithBoolean("private", mcp.Description("Whether the repository should be private (default: true)")),
+		),
+		h.handleGitHubCreateRepo,
+	)
+
+	s.AddTool(
+		mcp.NewTool("dokploy_create_project",
+			mcp.WithDescription("Create a new project in Dokploy"),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Project name")),
+			mcp.WithString("description", mcp.Description("Project description")),
+		),
+		h.handleDokployCreateProject,
+	)
+
+	s.AddTool(
+		mcp.NewTool("dokploy_provision_app",
+			mcp.WithDescription("Create a Dokploy application, configure Cloudflare DNS A record, attach Let's Encrypt SSL domain, and optionally deploy"),
+			mcp.WithString("project_id", mcp.Required(), mcp.Description("Dokploy project ID")),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Application display name")),
+			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'api' for api.example.com)")),
+			mcp.WithNumber("port", mcp.Description("Container port exposed by the application (default: 3000)")),
+			mcp.WithBoolean("proxied", mcp.Description("Enable Cloudflare proxy (orange cloud) for DNS record (default: false)")),
+			mcp.WithBoolean("deploy", mcp.Description("Trigger immediate deployment after provisioning (default: false)")),
+		),
+		h.handleDokployProvisionApp,
+	)
+
+	s.AddTool(
+		mcp.NewTool("dokploy_deploy_app",
+			mcp.WithDescription("Trigger a deployment for an existing Dokploy application"),
+			mcp.WithString("application_id", mcp.Required(), mcp.Description("Dokploy application ID")),
+		),
+		h.handleDokployDeployApp,
+	)
+
+	s.AddTool(
+		mcp.NewTool("cloudflare_upsert_dns",
+			mcp.WithDescription("Create or update a Cloudflare DNS A record pointing to SERVER_PUBLIC_IP"),
+			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'app' for app.example.com)")),
+			mcp.WithBoolean("proxied", mcp.Description("Enable Cloudflare proxy (default: false)")),
+		),
+		h.handleCloudflareUpsertDNS,
+	)
+}
+
+// SanitizeSlug normalizes an arbitrary string into a lowercase DNS-safe slug.
+func SanitizeSlug(input string) string {
+	s := strings.ToLower(strings.TrimSpace(input))
+	s = strings.ReplaceAll(s, "_", "-")
+	s = strings.ReplaceAll(s, " ", "-")
+	s = nonSlugChars.ReplaceAllString(s, "-")
+	s = multiHyphens.ReplaceAllString(s, "-")
+	return strings.Trim(s, "-")
+}
+
+// ValidateSubdomain verifies that a subdomain label conforms to RFC 1123 DNS label rules.
+func ValidateSubdomain(subdomain string) error {
+	s := strings.ToLower(strings.TrimSpace(subdomain))
+	if s == "" {
+		return errors.New("subdomain cannot be empty")
+	}
+	if len(s) > 63 {
+		return fmt.Errorf("subdomain %q exceeds 63 characters", s)
+	}
+	if !validDNSLabelRe.MatchString(s) {
+		return fmt.Errorf("subdomain %q must contain only lowercase alphanumeric characters and hyphens, and cannot start or end with a hyphen", s)
+	}
+	return nil
+}
+
+func (h *Handler) handleGitHubCreateRepo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	slug := SanitizeSlug(name)
+	if slug == "" {
+		return mcp.NewToolResultError("invalid repository name: produces empty slug"), nil
+	}
+
+	description := req.GetString("description", "")
+	private := req.GetBool("private", true)
+
+	repo, err := h.gh.CreateRepository(ctx, slug, description, private)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	return jsonResult(repo)
+}
+
+func (h *Handler) handleDokployCreateProject(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	description := req.GetString("description", "")
+
+	proj, err := h.dp.CreateProject(ctx, name, description)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	return jsonResult(proj)
+}
+
+func (h *Handler) handleDokployProvisionApp(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	projectID, err := req.RequireString("project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	subdomain, err := req.RequireString("subdomain")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	subdomain = strings.ToLower(strings.TrimSpace(subdomain))
+	if err := ValidateSubdomain(subdomain); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	appName := SanitizeSlug(name)
+	if appName == "" {
+		return mcp.NewToolResultError("invalid application name: produces empty slug"), nil
+	}
+
+	port := req.GetInt("port", 3000)
+	proxied := req.GetBool("proxied", false)
+	deploy := req.GetBool("deploy", false)
+
+	fqdn := fmt.Sprintf("%s.%s", subdomain, h.cfg.CloudflareBaseDomain)
+
+	dnsRecord, err := h.cf.UpsertARecord(ctx, fqdn, h.cfg.ServerPublicIP, proxied)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to configure DNS: %v", err)), nil
+	}
+
+	app, err := h.dp.CreateApplication(ctx, projectID, name, appName, "")
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to create Dokploy application: %v", err)), nil
+	}
+
+	domain, err := h.dp.CreateDomain(ctx, app.ApplicationID, fqdn, port, true)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to attach domain: %v", err)), nil
+	}
+
+	if deploy {
+		if err := h.dp.DeployApplication(ctx, app.ApplicationID); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("application provisioned, but deploy failed: %v", err)), nil
+		}
+	}
+
+	return jsonResult(map[string]any{
+		"application": app,
+		"domain":      domain,
+		"dns_record":  dnsRecord,
+		"url":         "https://" + fqdn,
+		"deployed":    deploy,
+	})
+}
+
+func (h *Handler) handleDokployDeployApp(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	appID, err := req.RequireString("application_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	if err := h.dp.DeployApplication(ctx, appID); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	return jsonResult(map[string]any{
+		"application_id": appID,
+		"status":         "deployment_triggered",
+	})
+}
+
+func (h *Handler) handleCloudflareUpsertDNS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	subdomain, err := req.RequireString("subdomain")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	subdomain = strings.ToLower(strings.TrimSpace(subdomain))
+	if err := ValidateSubdomain(subdomain); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	proxied := req.GetBool("proxied", false)
+	fqdn := fmt.Sprintf("%s.%s", subdomain, h.cfg.CloudflareBaseDomain)
+
+	record, err := h.cf.UpsertARecord(ctx, fqdn, h.cfg.ServerPublicIP, proxied)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	return jsonResult(record)
+}
+
+func jsonResult(v any) (*mcp.CallToolResult, error) {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to encode result: %v", err)), nil
+	}
+	return mcp.NewToolResultText(string(raw)), nil
+}

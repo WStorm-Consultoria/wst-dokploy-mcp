@@ -1,0 +1,30 @@
+# Binaries and build outputs
+wst-dokploy-mcp
+*.exe
+*.dll
+*.so
+*.dylib
+dist/
+bin/
+
+# Test and coverage
+*.test
+*.out
+coverage.txt
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Vendor
+vendor/
+
+# IDE and OS
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

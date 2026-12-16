@@ -1,0 +1,10 @@
+.git
+.gitignore
+dist/
+wst-dokploy-mcp
+*.exe
+.env
+.env.*
+!.env.example
+README.md
+LICENSE
