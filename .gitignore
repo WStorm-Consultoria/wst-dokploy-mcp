@@ -1,5 +1,5 @@
 # Binaries and build outputs
-wst-dokploy-mcp
+/wst-dokploy-mcp
 *.exe
 *.dll
 *.so
