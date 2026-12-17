@@ -1,6 +1,6 @@
 # wst-dokploy-mcp
 
-A single-binary **Model Context Protocol (MCP)** server written in Go using `stdio` transport. It enables developers to create GitHub repositories, provision projects and applications on **Dokploy**, configure **Cloudflare** DNS `A` records, and trigger deployments with **Let's Encrypt** SSL certificates directly from their IDE prompts.
+A single-binary **Model Context Protocol (MCP)** server written in Go supporting both `stdio` and **Streamable HTTP** (`MCP_TRANSPORT=http`) transports. It enables developers to create GitHub repositories, provision projects and applications on **Dokploy**, configure **Cloudflare** DNS `A` records, and trigger deployments with **Let's Encrypt** SSL certificates directly from their IDE prompts.
 
 ## Features
 
@@ -35,7 +35,40 @@ To install into `$GOPATH/bin`:
 make install
 ```
 
-### With Docker
+### With Docker (VPS / Streamable HTTP)
+
+1. Start the server with Docker Compose (exposes `/mcp` and `/health` on port `8080`):
+
+```bash
+docker compose up -d --build
+```
+
+2. Configure your IDE MCP client to connect to the remote endpoint, passing your credentials via HTTP `headers`:
+
+```json
+{
+  "mcpServers": {
+    "wst-dokploy": {
+      "serverUrl": "https://mcp.example.com/mcp",
+      "headers": {
+        "X-GitHub-Token": "ghp_...",
+        "X-Dokploy-Url": "https://dokploy.example.com",
+        "X-Dokploy-Api-Key": "...",
+        "X-Cloudflare-Api-Token": "...",
+        "X-Cloudflare-Zone-Id": "...",
+        "X-Cloudflare-Base-Domain": "example.com",
+        "X-Server-Public-Ip": "203.0.113.10"
+      }
+    }
+  }
+}
+```
+
+Optional headers: `X-GitHub-Owner`, `X-Dokploy-Server-Id`.
+
+> **Note:** When `MCP_TRANSPORT=http` is set, server-side environment variables are optional and act as defaults if a client omits a header.
+
+### With Docker (`stdio`)
 
 1. Build the image:
 

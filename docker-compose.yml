@@ -1,0 +1,20 @@
+services:
+  wst-dokploy-mcp:
+    build: .
+    container_name: wst-dokploy-mcp
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      MCP_TRANSPORT: http
+      PORT: 8080
+      # Credenciais opcionais no servidor (se omitidas, o cliente envia via headers HTTP):
+      # GITHUB_TOKEN: ""
+      # GITHUB_OWNER: ""
+      # DOKPLOY_URL: ""
+      # DOKPLOY_API_KEY: ""
+      # DOKPLOY_SERVER_ID: ""
+      # CLOUDFLARE_API_TOKEN: ""
+      # CLOUDFLARE_ZONE_ID: ""
+      # CLOUDFLARE_BASE_DOMAIN: ""
+      # SERVER_PUBLIC_IP: ""

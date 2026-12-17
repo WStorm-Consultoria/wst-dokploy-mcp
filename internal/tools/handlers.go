@@ -41,6 +41,16 @@ func NewHandler(cfg *config.Config, gh *github.Client, dp *dokploy.Client, cf *c
 	}
 }
 
+func (h *Handler) resolve(ctx context.Context) (*config.Config, *github.Client, *dokploy.Client, *cloudflare.Client) {
+	if reqCfg := config.FromContext(ctx); reqCfg != nil {
+		return reqCfg,
+			github.NewClient(reqCfg.GitHubToken),
+			dokploy.NewClient(reqCfg.DokployURL, reqCfg.DokployAPIKey, reqCfg.DokployServerID),
+			cloudflare.NewClient(reqCfg.CloudflareAPIToken, reqCfg.CloudflareZoneID)
+	}
+	return h.cfg, h.gh, h.dp, h.cf
+}
+
 // RegisterAll registers all MCP tools on the provided MCPServer.
 func (h *Handler) RegisterAll(s *server.MCPServer) {
 	s.AddTool(
@@ -131,7 +141,8 @@ func (h *Handler) handleGitHubCreateRepo(ctx context.Context, req mcp.CallToolRe
 	description := req.GetString("description", "")
 	private := req.GetBool("private", true)
 
-	repo, err := h.gh.CreateRepository(ctx, slug, description, private)
+	_, gh, _, _ := h.resolve(ctx)
+	repo, err := gh.CreateRepository(ctx, slug, description, private)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -146,7 +157,8 @@ func (h *Handler) handleDokployCreateProject(ctx context.Context, req mcp.CallTo
 	}
 	description := req.GetString("description", "")
 
-	proj, err := h.dp.CreateProject(ctx, name, description)
+	_, _, dp, _ := h.resolve(ctx)
+	proj, err := dp.CreateProject(ctx, name, description)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -182,25 +194,26 @@ func (h *Handler) handleDokployProvisionApp(ctx context.Context, req mcp.CallToo
 	proxied := req.GetBool("proxied", false)
 	deploy := req.GetBool("deploy", false)
 
-	fqdn := fmt.Sprintf("%s.%s", subdomain, h.cfg.CloudflareBaseDomain)
+	cfg, _, dp, cf := h.resolve(ctx)
+	fqdn := fmt.Sprintf("%s.%s", subdomain, cfg.CloudflareBaseDomain)
 
-	dnsRecord, err := h.cf.UpsertARecord(ctx, fqdn, h.cfg.ServerPublicIP, proxied)
+	dnsRecord, err := cf.UpsertARecord(ctx, fqdn, cfg.ServerPublicIP, proxied)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to configure DNS: %v", err)), nil
 	}
 
-	app, err := h.dp.CreateApplication(ctx, projectID, name, appName, "")
+	app, err := dp.CreateApplication(ctx, projectID, name, appName, "")
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to create Dokploy application: %v", err)), nil
 	}
 
-	domain, err := h.dp.CreateDomain(ctx, app.ApplicationID, fqdn, port, true)
+	domain, err := dp.CreateDomain(ctx, app.ApplicationID, fqdn, port, true)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to attach domain: %v", err)), nil
 	}
 
 	if deploy {
-		if err := h.dp.DeployApplication(ctx, app.ApplicationID); err != nil {
+		if err := dp.DeployApplication(ctx, app.ApplicationID); err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("application provisioned, but deploy failed: %v", err)), nil
 		}
 	}
@@ -220,7 +233,8 @@ func (h *Handler) handleDokployDeployApp(ctx context.Context, req mcp.CallToolRe
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	if err := h.dp.DeployApplication(ctx, appID); err != nil {
+	_, _, dp, _ := h.resolve(ctx)
+	if err := dp.DeployApplication(ctx, appID); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
@@ -242,9 +256,10 @@ func (h *Handler) handleCloudflareUpsertDNS(ctx context.Context, req mcp.CallToo
 	}
 
 	proxied := req.GetBool("proxied", false)
-	fqdn := fmt.Sprintf("%s.%s", subdomain, h.cfg.CloudflareBaseDomain)
+	cfg, _, _, cf := h.resolve(ctx)
+	fqdn := fmt.Sprintf("%s.%s", subdomain, cfg.CloudflareBaseDomain)
 
-	record, err := h.cf.UpsertARecord(ctx, fqdn, h.cfg.ServerPublicIP, proxied)
+	record, err := cf.UpsertARecord(ctx, fqdn, cfg.ServerPublicIP, proxied)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}

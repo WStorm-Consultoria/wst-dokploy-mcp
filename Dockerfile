@@ -18,4 +18,9 @@ RUN apk add --no-cache ca-certificates
 
 COPY --from=builder /wst-dokploy-mcp /usr/local/bin/wst-dokploy-mcp
 
+ENV MCP_TRANSPORT=http
+ENV PORT=8080
+
+EXPOSE 8080
+
 ENTRYPOINT ["/usr/local/bin/wst-dokploy-mcp"]
