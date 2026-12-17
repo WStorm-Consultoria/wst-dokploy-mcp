@@ -1,7 +1,7 @@
 .git
 .gitignore
 dist/
-wst-dokploy-mcp
+/wst-dokploy-mcp
 *.exe
 .env
 .env.*
