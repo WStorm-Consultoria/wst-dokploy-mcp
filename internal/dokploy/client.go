@@ -194,6 +194,8 @@ func (c *Client) SaveBuildType(ctx context.Context, applicationID, buildType, do
 		"dockerfile":        dockerfile,
 		"dockerContextPath": dockerContextPath,
 		"dockerBuildStage":  "",
+		"herokuVersion":     "",
+		"railpackVersion":   "",
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/application.saveBuildType", payload, nil); err != nil {
 		return fmt.Errorf("dokploy save build type: %w", err)
