@@ -121,6 +121,20 @@ func (h *Handler) RegisterAll(s *server.MCPServer) {
 	)
 
 	s.AddTool(
+		mcp.NewTool("dokploy_configure_app",
+			mcp.WithDescription("Configure Git repository, branch, and Docker build settings on a Dokploy application"),
+			mcp.WithString("application_id", mcp.Required(), mcp.Description("Dokploy application ID")),
+			mcp.WithString("git_url", mcp.Required(), mcp.Description("Git repository URL (e.g. https://github.com/owner/repo.git)")),
+			mcp.WithString("branch", mcp.Description("Git branch (default: 'main')")),
+			mcp.WithString("build_path", mcp.Description("Git build path (default: '/')")),
+			mcp.WithString("build_type", mcp.Description("Build type (default: 'dockerfile')")),
+			mcp.WithString("dockerfile", mcp.Description("Dockerfile path (default: 'Dockerfile')")),
+			mcp.WithString("docker_context_path", mcp.Description("Docker build context path (default: '.')")),
+		),
+		h.handleDokployConfigureApp,
+	)
+
+	s.AddTool(
 		mcp.NewTool("cloudflare_upsert_dns",
 			mcp.WithDescription("Create or update a Cloudflare DNS A record pointing to SERVER_PUBLIC_IP"),
 			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'app' for app.example.com)")),
@@ -344,6 +358,40 @@ func (h *Handler) handleDokployGetApp(ctx context.Context, req mcp.CallToolReque
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return jsonResult(app)
+}
+
+func (h *Handler) handleDokployConfigureApp(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	appID, err := req.RequireString("application_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	gitURL, err := req.RequireString("git_url")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	branch := req.GetString("branch", "main")
+	buildPath := req.GetString("build_path", "/")
+	buildType := req.GetString("build_type", "dockerfile")
+	dockerfile := req.GetString("dockerfile", "Dockerfile")
+	dockerContextPath := req.GetString("docker_context_path", ".")
+
+	_, _, dp, _ := h.resolve(ctx)
+	if err := dp.SaveGitProvider(ctx, appID, gitURL, branch, buildPath); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if err := dp.SaveBuildType(ctx, appID, buildType, dockerfile, dockerContextPath); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	return jsonResult(map[string]any{
+		"application_id":      appID,
+		"git_url":             gitURL,
+		"branch":              branch,
+		"build_type":          buildType,
+		"dockerfile":          dockerfile,
+		"docker_context_path": dockerContextPath,
+		"status":              "configured",
+	})
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {

@@ -171,6 +171,35 @@ func (c *Client) DeployApplication(ctx context.Context, applicationID string) er
 	return nil
 }
 
+// SaveGitProvider configures a custom Git repository and branch on a Dokploy application.
+func (c *Client) SaveGitProvider(ctx context.Context, applicationID, gitURL, branch, buildPath string) error {
+	payload := map[string]any{
+		"applicationId":      applicationID,
+		"customGitUrl":       gitURL,
+		"customGitBranch":    branch,
+		"customGitBuildPath": buildPath,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/application.saveGitProvider", payload, nil); err != nil {
+		return fmt.Errorf("dokploy save git provider: %w", err)
+	}
+	return nil
+}
+
+// SaveBuildType configures the build type (e.g. dockerfile) on a Dokploy application.
+func (c *Client) SaveBuildType(ctx context.Context, applicationID, buildType, dockerfile, dockerContextPath string) error {
+	payload := map[string]any{
+		"applicationId":     applicationID,
+		"buildType":         buildType,
+		"dockerfile":        dockerfile,
+		"dockerContextPath": dockerContextPath,
+		"dockerBuildStage":  "",
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/application.saveBuildType", payload, nil); err != nil {
+		return fmt.Errorf("dokploy save build type: %w", err)
+	}
+	return nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	var bodyReader io.Reader
 	if body != nil {
