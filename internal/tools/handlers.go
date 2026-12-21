@@ -124,7 +124,10 @@ func (h *Handler) RegisterAll(s *server.MCPServer) {
 		mcp.NewTool("dokploy_configure_app",
 			mcp.WithDescription("Configure Git repository, branch, and Docker build settings on a Dokploy application"),
 			mcp.WithString("application_id", mcp.Required(), mcp.Description("Dokploy application ID")),
-			mcp.WithString("git_url", mcp.Required(), mcp.Description("Git repository URL (e.g. https://github.com/owner/repo.git)")),
+			mcp.WithString("git_url", mcp.Description("Custom Git repository URL (used if owner/repo are not set)")),
+			mcp.WithString("owner", mcp.Description("GitHub repository owner (uses Dokploy GitHub App provider)")),
+			mcp.WithString("repo", mcp.Description("GitHub repository name (uses Dokploy GitHub App provider)")),
+			mcp.WithString("github_id", mcp.Description("Dokploy GitHub provider ID (optional, auto-resolved if omitted)")),
 			mcp.WithString("branch", mcp.Description("Git branch (default: 'main')")),
 			mcp.WithString("build_path", mcp.Description("Git build path (default: '/')")),
 			mcp.WithString("build_type", mcp.Description("Build type (default: 'dockerfile')")),
@@ -365,10 +368,10 @@ func (h *Handler) handleDokployConfigureApp(ctx context.Context, req mcp.CallToo
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	gitURL, err := req.RequireString("git_url")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	gitURL := req.GetString("git_url", "")
+	owner := req.GetString("owner", "")
+	repo := req.GetString("repo", "")
+	githubID := req.GetString("github_id", "")
 	branch := req.GetString("branch", "main")
 	buildPath := req.GetString("build_path", "/")
 	buildType := req.GetString("build_type", "dockerfile")
@@ -376,9 +379,28 @@ func (h *Handler) handleDokployConfigureApp(ctx context.Context, req mcp.CallToo
 	dockerContextPath := req.GetString("docker_context_path", ".")
 
 	_, _, dp, _ := h.resolve(ctx)
-	if err := dp.SaveGitProvider(ctx, appID, gitURL, branch, buildPath); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+	if owner != "" && repo != "" {
+		if githubID == "" {
+			providers, err := dp.ListGitHubProviders(ctx)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			if len(providers) == 0 {
+				return mcp.NewToolResultError("no GitHub providers configured in Dokploy"), nil
+			}
+			githubID = providers[0].GitHubID
+		}
+		if err := dp.SaveGitHubProvider(ctx, appID, githubID, owner, repo, branch, buildPath); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	} else if gitURL != "" {
+		if err := dp.SaveGitProvider(ctx, appID, gitURL, branch, buildPath); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	} else {
+		return mcp.NewToolResultError("either owner+repo or git_url must be provided"), nil
 	}
+
 	if err := dp.SaveBuildType(ctx, appID, buildType, dockerfile, dockerContextPath); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -386,6 +408,9 @@ func (h *Handler) handleDokployConfigureApp(ctx context.Context, req mcp.CallToo
 	return jsonResult(map[string]any{
 		"application_id":      appID,
 		"git_url":             gitURL,
+		"owner":               owner,
+		"repo":                repo,
+		"github_id":           githubID,
 		"branch":              branch,
 		"build_type":          buildType,
 		"dockerfile":          dockerfile,

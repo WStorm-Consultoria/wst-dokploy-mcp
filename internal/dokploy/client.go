@@ -186,6 +186,38 @@ func (c *Client) SaveGitProvider(ctx context.Context, applicationID, gitURL, bra
 	return nil
 }
 
+// GitHubProvider represents a configured GitHub App provider in Dokploy.
+type GitHubProvider struct {
+	GitHubID string `json:"githubId"`
+	Name     string `json:"name"`
+}
+
+// ListGitHubProviders lists all configured GitHub App providers in Dokploy.
+func (c *Client) ListGitHubProviders(ctx context.Context) ([]GitHubProvider, error) {
+	var providers []GitHubProvider
+	if err := c.doJSON(ctx, http.MethodGet, "/api/github.githubProviders", nil, &providers); err != nil {
+		return nil, fmt.Errorf("dokploy list github providers: %w", err)
+	}
+	return providers, nil
+}
+
+// SaveGitHubProvider configures a Dokploy application to use a connected GitHub App provider.
+func (c *Client) SaveGitHubProvider(ctx context.Context, applicationID, githubID, owner, repo, branch, buildPath string) error {
+	payload := map[string]any{
+		"applicationId": applicationID,
+		"githubId":      githubID,
+		"owner":         owner,
+		"repository":    repo,
+		"branch":        branch,
+		"buildPath":     buildPath,
+		"watchPaths":    []string{},
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/application.saveGithubProvider", payload, nil); err != nil {
+		return fmt.Errorf("dokploy save github provider: %w", err)
+	}
+	return nil
+}
+
 // SaveBuildType configures the build type (e.g. dockerfile) on a Dokploy application.
 func (c *Client) SaveBuildType(ctx context.Context, applicationID, buildType, dockerfile, dockerContextPath string) error {
 	payload := map[string]any{
