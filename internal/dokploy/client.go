@@ -211,6 +211,7 @@ func (c *Client) SaveGitHubProvider(ctx context.Context, applicationID, githubID
 		"branch":        branch,
 		"buildPath":     buildPath,
 		"watchPaths":    []string{},
+		"triggerType":   "push",
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/application.saveGithubProvider", payload, nil); err != nil {
 		return fmt.Errorf("dokploy save github provider: %w", err)
