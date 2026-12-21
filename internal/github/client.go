@@ -67,6 +67,43 @@ func (c *Client) GetRepository(ctx context.Context, owner, name string) (*Reposi
 	return &repo, nil
 }
 
+// Webhook represents a GitHub repository webhook.
+type Webhook struct {
+	ID     int64    `json:"id"`
+	Name   string   `json:"name"`
+	Active bool     `json:"active"`
+	Events []string `json:"events"`
+	URL    string   `json:"url"`
+}
+
+// CreateWebhook creates a webhook on a GitHub repository.
+func (c *Client) CreateWebhook(ctx context.Context, owner, repo, webhookURL, secret string, events []string) (*Webhook, error) {
+	if len(events) == 0 {
+		events = []string{"push"}
+	}
+	config := map[string]any{
+		"url":          webhookURL,
+		"content_type": "json",
+		"insecure_ssl": "0",
+	}
+	if secret != "" {
+		config["secret"] = secret
+	}
+	payload := map[string]any{
+		"name":   "web",
+		"active": true,
+		"events": events,
+		"config": config,
+	}
+
+	path := fmt.Sprintf("/repos/%s/%s/hooks", owner, repo)
+	var hook Webhook
+	if err := c.doJSON(ctx, http.MethodPost, path, payload, &hook); err != nil {
+		return nil, fmt.Errorf("github create webhook: %w", err)
+	}
+	return &hook, nil
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	var bodyReader io.Reader
 	if body != nil {

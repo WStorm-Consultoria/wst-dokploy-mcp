@@ -64,12 +64,31 @@ func (h *Handler) RegisterAll(s *server.MCPServer) {
 	)
 
 	s.AddTool(
+		mcp.NewTool("github_create_webhook",
+			mcp.WithDescription("Create a GitHub webhook on a repository"),
+			mcp.WithString("owner", mcp.Required(), mcp.Description("Repository owner (e.g. 'WBlackstorm')")),
+			mcp.WithString("repo", mcp.Required(), mcp.Description("Repository name (e.g. 'wst-tour')")),
+			mcp.WithString("webhook_url", mcp.Required(), mcp.Description("Target webhook URL")),
+			mcp.WithString("secret", mcp.Description("Optional webhook secret")),
+			mcp.WithString("events", mcp.Description("Comma-separated GitHub events (default: 'push')")),
+		),
+		h.handleGitHubCreateWebhook,
+	)
+
+	s.AddTool(
 		mcp.NewTool("dokploy_create_project",
 			mcp.WithDescription("Create a new project in Dokploy"),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Project name")),
 			mcp.WithString("description", mcp.Description("Project description")),
 		),
 		h.handleDokployCreateProject,
+	)
+
+	s.AddTool(
+		mcp.NewTool("dokploy_list_projects",
+			mcp.WithDescription("List all existing projects in Dokploy"),
+		),
+		h.handleDokployListProjects,
 	)
 
 	s.AddTool(
@@ -265,6 +284,45 @@ func (h *Handler) handleCloudflareUpsertDNS(ctx context.Context, req mcp.CallToo
 	}
 
 	return jsonResult(record)
+}
+
+func (h *Handler) handleGitHubCreateWebhook(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	owner, err := req.RequireString("owner")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	repo, err := req.RequireString("repo")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	webhookURL, err := req.RequireString("webhook_url")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	secret := req.GetString("secret", "")
+	eventsRaw := req.GetString("events", "push")
+	var events []string
+	for _, ev := range strings.Split(eventsRaw, ",") {
+		if trimmed := strings.TrimSpace(ev); trimmed != "" {
+			events = append(events, trimmed)
+		}
+	}
+
+	_, gh, _, _ := h.resolve(ctx)
+	hook, err := gh.CreateWebhook(ctx, owner, repo, webhookURL, secret, events)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return jsonResult(hook)
+}
+
+func (h *Handler) handleDokployListProjects(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	_, _, dp, _ := h.resolve(ctx)
+	projects, err := dp.ListProjects(ctx)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return jsonResult(projects)
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {

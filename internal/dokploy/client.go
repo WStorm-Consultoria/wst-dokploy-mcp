@@ -69,6 +69,15 @@ func (c *Client) CreateProject(ctx context.Context, name, description string) (*
 	return &proj, nil
 }
 
+// ListProjects lists all existing projects in Dokploy.
+func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
+	var projects []Project
+	if err := c.doJSON(ctx, http.MethodGet, "/api/project.all", nil, &projects); err != nil {
+		return nil, fmt.Errorf("dokploy list projects: %w", err)
+	}
+	return projects, nil
+}
+
 // CreateApplication creates a new application inside a Dokploy project.
 func (c *Client) CreateApplication(ctx context.Context, projectID, name, appName, description string) (*Application, error) {
 	payload := map[string]any{
