@@ -40,6 +40,8 @@ type Application struct {
 	AppName       string `json:"appName"`
 	ProjectID     string `json:"projectId"`
 	Status        string `json:"applicationStatus,omitempty"`
+	RefreshToken  string `json:"refreshToken,omitempty"`
+	WebhookURL    string `json:"webhookUrl,omitempty"`
 }
 
 // Domain represents a Dokploy domain configuration.
@@ -92,6 +94,18 @@ func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, er
 		return nil, fmt.Errorf("dokploy get project: %w", err)
 	}
 	return &proj, nil
+}
+
+// GetApplication retrieves a single application by ID, including its webhook URL.
+func (c *Client) GetApplication(ctx context.Context, applicationID string) (*Application, error) {
+	var app Application
+	if err := c.doJSON(ctx, http.MethodGet, "/api/application.one?applicationId="+applicationID, nil, &app); err != nil {
+		return nil, fmt.Errorf("dokploy get application: %w", err)
+	}
+	if app.RefreshToken != "" {
+		app.WebhookURL = c.baseURL + "/api/deploy/" + app.RefreshToken
+	}
+	return &app, nil
 }
 
 // CreateApplication creates a new application inside a Dokploy project.
@@ -155,16 +169,6 @@ func (c *Client) DeployApplication(ctx context.Context, applicationID string) er
 		return fmt.Errorf("dokploy deploy application: %w", err)
 	}
 	return nil
-}
-
-// GetApplication fetches details for a specific Dokploy application.
-func (c *Client) GetApplication(ctx context.Context, applicationID string) (*Application, error) {
-	path := fmt.Sprintf("/api/application.one?applicationId=%s", applicationID)
-	var app Application
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &app); err != nil {
-		return nil, fmt.Errorf("dokploy get application: %w", err)
-	}
-	return &app, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
