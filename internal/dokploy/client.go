@@ -19,11 +19,18 @@ type Client struct {
 	httpClient *http.Client
 }
 
+// Environment represents a Dokploy project environment.
+type Environment struct {
+	EnvironmentID string `json:"environmentId"`
+	Name          string `json:"name"`
+}
+
 // Project represents a Dokploy project.
 type Project struct {
-	ProjectID   string `json:"projectId"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	ProjectID    string        `json:"projectId"`
+	Name         string        `json:"name"`
+	Description  string        `json:"description,omitempty"`
+	Environments []Environment `json:"environments,omitempty"`
 }
 
 // Application represents a Dokploy application.
@@ -78,13 +85,32 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 	return projects, nil
 }
 
+// GetProject retrieves a single project by ID, including its environments.
+func (c *Client) GetProject(ctx context.Context, projectID string) (*Project, error) {
+	var proj Project
+	if err := c.doJSON(ctx, http.MethodGet, "/api/project.one?projectId="+projectID, nil, &proj); err != nil {
+		return nil, fmt.Errorf("dokploy get project: %w", err)
+	}
+	return &proj, nil
+}
+
 // CreateApplication creates a new application inside a Dokploy project.
 func (c *Client) CreateApplication(ctx context.Context, projectID, name, appName, description string) (*Application, error) {
+	proj, err := c.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("dokploy resolve environment: %w", err)
+	}
+	if len(proj.Environments) == 0 {
+		return nil, fmt.Errorf("dokploy project %s has no environments", projectID)
+	}
+	envID := proj.Environments[0].EnvironmentID
+
 	payload := map[string]any{
-		"projectId":   projectID,
-		"name":        name,
-		"appName":     appName,
-		"description": description,
+		"projectId":     projectID,
+		"environmentId": envID,
+		"name":          name,
+		"appName":       appName,
+		"description":   description,
 	}
 	if c.serverID != "" {
 		payload["serverId"] = c.serverID
