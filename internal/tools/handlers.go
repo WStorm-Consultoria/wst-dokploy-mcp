@@ -156,6 +156,24 @@ func (h *Handler) RegisterAll(s *server.MCPServer) {
 	)
 
 	s.AddTool(
+		mcp.NewTool("dokploy_update_compose_env",
+			mcp.WithDescription("Set environment variables (.env content) on a Dokploy Compose service and optionally redeploy"),
+			mcp.WithString("compose_id", mcp.Required(), mcp.Description("Dokploy Compose ID")),
+			mcp.WithString("env", mcp.Required(), mcp.Description("Environment variables in KEY=VALUE newline-separated format")),
+			mcp.WithBoolean("deploy", mcp.Description("Trigger deployment after updating env (default: true)")),
+		),
+		h.handleDokployUpdateComposeEnv,
+	)
+
+	s.AddTool(
+		mcp.NewTool("dokploy_delete_app",
+			mcp.WithDescription("Delete an existing Dokploy application"),
+			mcp.WithString("application_id", mcp.Required(), mcp.Description("Dokploy application ID")),
+		),
+		h.handleDokployDeleteApp,
+	)
+
+	s.AddTool(
 		mcp.NewTool("cloudflare_upsert_dns",
 			mcp.WithDescription("Create or update a Cloudflare DNS A record pointing to SERVER_PUBLIC_IP"),
 			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'app' for app.example.com)")),
@@ -512,6 +530,48 @@ func (h *Handler) handleDokployProvisionCompose(ctx context.Context, req mcp.Cal
 		"domain":     dom,
 		"deployed":   deploy,
 		"url":        "https://" + fqdn,
+	})
+}
+
+func (h *Handler) handleDokployUpdateComposeEnv(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	composeID, err := req.RequireString("compose_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	env, err := req.RequireString("env")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	deploy := req.GetBool("deploy", true)
+
+	_, _, dp, _ := h.resolve(ctx)
+	if err := dp.UpdateComposeEnv(ctx, composeID, env); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if deploy {
+		if err := dp.DeployCompose(ctx, composeID); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	}
+	return jsonResult(map[string]any{
+		"compose_id": composeID,
+		"deployed":   deploy,
+		"status":     "env_updated",
+	})
+}
+
+func (h *Handler) handleDokployDeleteApp(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	appID, err := req.RequireString("application_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	_, _, dp, _ := h.resolve(ctx)
+	if err := dp.DeleteApplication(ctx, appID); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return jsonResult(map[string]any{
+		"application_id": appID,
+		"status":         "deleted",
 	})
 }
 

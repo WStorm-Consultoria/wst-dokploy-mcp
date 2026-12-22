@@ -310,6 +310,29 @@ func (c *Client) DeployCompose(ctx context.Context, composeID string) error {
 	return nil
 }
 
+// UpdateComposeEnv sets the environment variables (.env content) on a Compose service.
+func (c *Client) UpdateComposeEnv(ctx context.Context, composeID, env string) error {
+	payload := map[string]any{
+		"composeId": composeID,
+		"env":       env,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/compose.update", payload, nil); err != nil {
+		return fmt.Errorf("dokploy update compose env: %w", err)
+	}
+	return nil
+}
+
+// DeleteApplication deletes an existing Dokploy application.
+func (c *Client) DeleteApplication(ctx context.Context, applicationID string) error {
+	payload := map[string]any{
+		"applicationId": applicationID,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/application.delete", payload, nil); err != nil {
+		return fmt.Errorf("dokploy delete application: %w", err)
+	}
+	return nil
+}
+
 // SaveBuildType configures the build type (e.g. dockerfile) on a Dokploy application.
 func (c *Client) SaveBuildType(ctx context.Context, applicationID, buildType, dockerfile, dockerContextPath string) error {
 	payload := map[string]any{
