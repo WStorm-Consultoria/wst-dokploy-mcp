@@ -189,6 +189,39 @@ func (h *Handler) RegisterAll(s *server.MCPServer) {
 		),
 		h.handleCloudflareUpsertDNS,
 	)
+
+	s.AddTool(
+		mcp.NewTool("deploy_application",
+			mcp.WithDescription("End-to-end agentic deploy: find/create Dokploy project, provision Docker or Docker Compose app from a GitHub branch, set environment variables, configure Cloudflare DNS + Let's Encrypt SSL, create GitHub push webhook for auto-deploy, and trigger deployment"),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Application display name")),
+			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'app') or full domain (e.g. 'app.example.com')")),
+			mcp.WithString("owner", mcp.Required(), mcp.Description("GitHub repository owner")),
+			mcp.WithString("repo", mcp.Required(), mcp.Description("GitHub repository name")),
+			mcp.WithString("branch", mcp.Description("Git branch to deploy (default: 'main')")),
+			mcp.WithString("app_type", mcp.Description("Application type: 'docker' (Dockerfile) or 'compose' (Docker Compose) (default: 'docker')")),
+			mcp.WithString("project_id", mcp.Description("Existing Dokploy project ID (optional; if omitted, finds or creates project by project_name or name)")),
+			mcp.WithString("project_name", mcp.Description("Dokploy project name to find or create when project_id is omitted (default: same as name)")),
+			mcp.WithString("env", mcp.Description("Environment variables in KEY=VALUE newline-separated format")),
+			mcp.WithNumber("port", mcp.Description("Container port exposed by the application (default: 3000 for docker, 80 for compose)")),
+			mcp.WithString("service_name", mcp.Description("Docker Compose service name to expose when app_type is 'compose' (default: 'web')")),
+			mcp.WithString("dockerfile", mcp.Description("Dockerfile path when app_type is 'docker' (default: 'Dockerfile')")),
+			mcp.WithString("compose_path", mcp.Description("Path to docker-compose.yml when app_type is 'compose' (default: './docker-compose.yml')")),
+			mcp.WithBoolean("proxied", mcp.Description("Enable Cloudflare proxy (orange cloud) for DNS record (default: false)")),
+			mcp.WithBoolean("setup_webhook", mcp.Description("Create GitHub push webhook on owner/repo for automatic redeploys (default: true)")),
+			mcp.WithBoolean("deploy", mcp.Description("Trigger immediate deployment after provisioning (default: true)")),
+		),
+		h.handleDeployApplication,
+	)
+
+	s.AddPrompt(
+		mcp.NewPrompt("deploy-app",
+			mcp.WithPromptDescription("Deploy an application to Dokploy with Cloudflare DNS, SSL, environment variables, and GitHub auto-deploy webhook"),
+			mcp.WithArgument("domain", mcp.ArgumentDescription("Subdomain or full domain for the application (e.g. 'app' or 'app.example.com')"), mcp.RequiredArgument()),
+			mcp.WithArgument("branch", mcp.ArgumentDescription("GitHub branch to deploy (e.g. 'main')"), mcp.RequiredArgument()),
+			mcp.WithArgument("app_type", mcp.ArgumentDescription("Application type: 'docker' or 'compose' (default: 'docker')")),
+		),
+		h.handleDeployAppPrompt,
+	)
 }
 
 // SanitizeSlug normalizes an arbitrary string into a lowercase DNS-safe slug.
@@ -594,6 +627,234 @@ func (h *Handler) handleDokployGetCompose(ctx context.Context, req mcp.CallToolR
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return jsonResult(comp)
+}
+
+func normalizeSubdomain(input, baseDomain string) string {
+	s := strings.ToLower(strings.TrimSpace(input))
+	if baseDomain != "" {
+		suffix := "." + strings.ToLower(strings.TrimSpace(baseDomain))
+		s = strings.TrimSuffix(s, suffix)
+	}
+	if idx := strings.Index(s, "."); idx > 0 {
+		s = s[:idx]
+	}
+	return SanitizeSlug(s)
+}
+
+func (h *Handler) handleDeployApplication(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	rawSubdomain, err := req.RequireString("subdomain")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	owner, err := req.RequireString("owner")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	repo, err := req.RequireString("repo")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	cfg, gh, dp, cf := h.resolve(ctx)
+
+	subdomain := normalizeSubdomain(rawSubdomain, cfg.CloudflareBaseDomain)
+	if !validDNSLabelRe.MatchString(subdomain) {
+		return mcp.NewToolResultError(fmt.Sprintf("invalid subdomain %q", rawSubdomain)), nil
+	}
+	fqdn := subdomain + "." + cfg.CloudflareBaseDomain
+
+	branch := strings.TrimSpace(req.GetString("branch", "main"))
+	if branch == "" {
+		branch = "main"
+	}
+	appType := strings.ToLower(strings.TrimSpace(req.GetString("app_type", "docker")))
+	if appType == "" {
+		appType = "docker"
+	}
+	if appType != "docker" && appType != "compose" {
+		return mcp.NewToolResultError("app_type must be 'docker' or 'compose'"), nil
+	}
+
+	projectID := strings.TrimSpace(req.GetString("project_id", ""))
+	if projectID == "" {
+		projectName := strings.TrimSpace(req.GetString("project_name", name))
+		projects, err := dp.ListProjects(ctx)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("list dokploy projects: %v", err)), nil
+		}
+		for _, p := range projects {
+			if strings.EqualFold(p.Name, projectName) {
+				projectID = p.ProjectID
+				break
+			}
+		}
+		if projectID == "" {
+			proj, err := dp.CreateProject(ctx, projectName, "Provisioned by wst-dokploy-mcp")
+			if err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("create dokploy project: %v", err)), nil
+			}
+			projectID = proj.ProjectID
+		}
+	}
+
+	proxied := req.GetBool("proxied", false)
+	setupWebhook := req.GetBool("setup_webhook", true)
+	shouldDeploy := req.GetBool("deploy", true)
+	envContent := req.GetString("env", "")
+	appSlug := SanitizeSlug(name)
+
+	dnsRecord, err := cf.UpsertARecord(ctx, fqdn, cfg.ServerPublicIP, proxied)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("cloudflare dns: %v", err)), nil
+	}
+
+	providers, err := dp.ListGitHubProviders(ctx)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("list github providers: %v", err)), nil
+	}
+	if len(providers) == 0 {
+		return mcp.NewToolResultError("no GitHub App provider configured in Dokploy"), nil
+	}
+	githubID := providers[0].GitHubID
+
+	result := map[string]any{
+		"project_id": projectID,
+		"app_type":   appType,
+		"branch":     branch,
+		"fqdn":       fqdn,
+		"url":        "https://" + fqdn,
+		"dns_record": dnsRecord,
+	}
+
+	var webhookURL string
+
+	if appType == "compose" {
+		port := req.GetInt("port", 80)
+		serviceName := req.GetString("service_name", "web")
+		composePath := req.GetString("compose_path", "./docker-compose.yml")
+
+		comp, err := dp.CreateCompose(ctx, projectID, name, appSlug, "")
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("create compose: %v", err)), nil
+		}
+		if err := dp.UpdateComposeGitHub(ctx, comp.ComposeID, githubID, owner, repo, branch, composePath); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("configure compose github: %v", err)), nil
+		}
+		if envContent != "" {
+			if err := dp.UpdateComposeEnv(ctx, comp.ComposeID, envContent); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("update compose env: %v", err)), nil
+			}
+		}
+		dom, err := dp.CreateComposeDomain(ctx, comp.ComposeID, serviceName, fqdn, port, true)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("create compose domain: %v", err)), nil
+		}
+
+		compDetails, err := dp.GetCompose(ctx, comp.ComposeID)
+		if err == nil {
+			if rt, ok := compDetails["refreshToken"].(string); ok && rt != "" {
+				webhookURL = dp.BuildWebhookURL(rt)
+			}
+		}
+
+		if shouldDeploy {
+			if err := dp.DeployCompose(ctx, comp.ComposeID); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("deploy compose: %v", err)), nil
+			}
+		}
+		result["compose_id"] = comp.ComposeID
+		result["domain"] = dom
+	} else {
+		port := req.GetInt("port", 3000)
+		dockerfile := req.GetString("dockerfile", "Dockerfile")
+
+		app, err := dp.CreateApplication(ctx, projectID, name, appSlug, "")
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("create application: %v", err)), nil
+		}
+		if err := dp.SaveGitHubProvider(ctx, app.ApplicationID, githubID, owner, repo, branch, "/"); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("configure application github: %v", err)), nil
+		}
+		if err := dp.SaveBuildType(ctx, app.ApplicationID, "dockerfile", dockerfile, "."); err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("configure build type: %v", err)), nil
+		}
+		if envContent != "" {
+			if err := dp.SaveApplicationEnv(ctx, app.ApplicationID, envContent); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("save application env: %v", err)), nil
+			}
+		}
+		dom, err := dp.CreateDomain(ctx, app.ApplicationID, fqdn, port, true)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("create application domain: %v", err)), nil
+		}
+
+		appDetails, err := dp.GetApplication(ctx, app.ApplicationID)
+		if err == nil {
+			if appDetails.WebhookURL != "" {
+				webhookURL = appDetails.WebhookURL
+			} else if appDetails.RefreshToken != "" {
+				webhookURL = dp.BuildWebhookURL(appDetails.RefreshToken)
+			}
+		}
+
+		if shouldDeploy {
+			if err := dp.DeployApplication(ctx, app.ApplicationID); err != nil {
+				return mcp.NewToolResultError(fmt.Sprintf("deploy application: %v", err)), nil
+			}
+		}
+		result["application_id"] = app.ApplicationID
+		result["domain"] = dom
+	}
+
+	if setupWebhook && webhookURL != "" {
+		hook, err := gh.CreateWebhook(ctx, owner, repo, webhookURL, "", []string{"push"})
+		if err != nil {
+			result["webhook_error"] = err.Error()
+		} else {
+			result["webhook"] = hook
+		}
+	}
+	result["webhook_url"] = webhookURL
+	result["deployed"] = shouldDeploy
+
+	return jsonResult(result)
+}
+
+func (h *Handler) handleDeployAppPrompt(_ context.Context, req mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+	domain := req.Params.Arguments["domain"]
+	branch := req.Params.Arguments["branch"]
+	if branch == "" {
+		branch = "main"
+	}
+	appType := req.Params.Arguments["app_type"]
+	if appType == "" {
+		appType = "docker"
+	}
+
+	instructions := fmt.Sprintf(
+		"Deploy this application using wst-dokploy-mcp:\n"+
+			"1. Ensure all local changes are committed and pushed to branch %q on GitHub.\n"+
+			"2. Call the `deploy_application` MCP tool with:\n"+
+			"   - subdomain: %q\n"+
+			"   - branch: %q\n"+
+			"   - app_type: %q\n"+
+			"   - setup_webhook: true (so any push to %q triggers a new deploy)\n"+
+			"   - deploy: true\n"+
+			"   - env: include any required environment variables.\n"+
+			"3. Report the live HTTPS URL and webhook status.",
+		branch, domain, branch, appType, branch,
+	)
+
+	return mcp.NewGetPromptResult(
+		"Deploy application via Dokploy, Cloudflare DNS, and GitHub Webhook",
+		[]mcp.PromptMessage{
+			mcp.NewPromptMessage(mcp.RoleUser, mcp.NewTextContent(instructions)),
+		},
+	), nil
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, error) {

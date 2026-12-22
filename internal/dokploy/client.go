@@ -331,6 +331,26 @@ func (c *Client) UpdateComposeEnv(ctx context.Context, composeID, env string) er
 	return nil
 }
 
+// SaveApplicationEnv sets the environment variables (.env content) on a Dokploy application.
+func (c *Client) SaveApplicationEnv(ctx context.Context, applicationID, env string) error {
+	payload := map[string]any{
+		"applicationId": applicationID,
+		"env":           env,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/application.saveEnvironment", payload, nil); err != nil {
+		return fmt.Errorf("dokploy save application env: %w", err)
+	}
+	return nil
+}
+
+// BuildWebhookURL constructs a Dokploy deploy webhook URL from a refreshToken.
+func (c *Client) BuildWebhookURL(refreshToken string) string {
+	if refreshToken == "" {
+		return ""
+	}
+	return c.baseURL + "/api/deploy/" + refreshToken
+}
+
 // DeleteApplication deletes an existing Dokploy application.
 func (c *Client) DeleteApplication(ctx context.Context, applicationID string) error {
 	payload := map[string]any{
