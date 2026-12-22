@@ -310,6 +310,15 @@ func (c *Client) DeployCompose(ctx context.Context, composeID string) error {
 	return nil
 }
 
+// GetCompose retrieves details of a Dokploy Compose service, including its status and deployments.
+func (c *Client) GetCompose(ctx context.Context, composeID string) (map[string]any, error) {
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, "/api/compose.one?composeId="+composeID, nil, &out); err != nil {
+		return nil, fmt.Errorf("dokploy get compose: %w", err)
+	}
+	return out, nil
+}
+
 // UpdateComposeEnv sets the environment variables (.env content) on a Compose service.
 func (c *Client) UpdateComposeEnv(ctx context.Context, composeID, env string) error {
 	payload := map[string]any{
