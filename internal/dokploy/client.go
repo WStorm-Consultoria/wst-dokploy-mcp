@@ -219,6 +219,97 @@ func (c *Client) SaveGitHubProvider(ctx context.Context, applicationID, githubID
 	return nil
 }
 
+// Compose represents a Dokploy Docker Compose service.
+type Compose struct {
+	ComposeID     string `json:"composeId"`
+	Name          string `json:"name"`
+	AppName       string `json:"appName"`
+	ProjectID     string `json:"projectId"`
+	ComposeStatus string `json:"composeStatus,omitempty"`
+}
+
+// CreateCompose creates a new Docker Compose service inside a Dokploy project.
+func (c *Client) CreateCompose(ctx context.Context, projectID, name, appName, description string) (*Compose, error) {
+	proj, err := c.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("dokploy resolve environment: %w", err)
+	}
+	if len(proj.Environments) == 0 {
+		return nil, fmt.Errorf("dokploy project %s has no environments", projectID)
+	}
+	envID := proj.Environments[0].EnvironmentID
+
+	payload := map[string]any{
+		"projectId":     projectID,
+		"environmentId": envID,
+		"name":          name,
+		"appName":       appName,
+		"description":   description,
+		"composeType":   "docker-compose",
+	}
+	if c.serverID != "" {
+		payload["serverId"] = c.serverID
+	}
+
+	var comp Compose
+	if err := c.doJSON(ctx, http.MethodPost, "/api/compose.create", payload, &comp); err != nil {
+		return nil, fmt.Errorf("dokploy create compose: %w", err)
+	}
+	return &comp, nil
+}
+
+// UpdateComposeGitHub configures a Dokploy Compose service to pull from a GitHub App repository.
+func (c *Client) UpdateComposeGitHub(ctx context.Context, composeID, githubID, owner, repo, branch, composePath string) error {
+	payload := map[string]any{
+		"composeId":   composeID,
+		"sourceType":  "github",
+		"githubId":    githubID,
+		"owner":       owner,
+		"repository":  repo,
+		"branch":      branch,
+		"composePath": composePath,
+		"triggerType": "push",
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/compose.update", payload, nil); err != nil {
+		return fmt.Errorf("dokploy update compose github: %w", err)
+	}
+	return nil
+}
+
+// CreateComposeDomain attaches a domain with Let's Encrypt SSL to a Compose service.
+func (c *Client) CreateComposeDomain(ctx context.Context, composeID, serviceName, host string, port int, https bool) (*Domain, error) {
+	certType := "none"
+	if https {
+		certType = "letsencrypt"
+	}
+	payload := map[string]any{
+		"composeId":       composeID,
+		"serviceName":     serviceName,
+		"domainType":      "compose",
+		"host":            host,
+		"port":            port,
+		"https":           https,
+		"certificateType": certType,
+		"path":            "/",
+	}
+	var dom Domain
+	if err := c.doJSON(ctx, http.MethodPost, "/api/domain.create", payload, &dom); err != nil {
+		return nil, fmt.Errorf("dokploy create compose domain: %w", err)
+	}
+	return &dom, nil
+}
+
+// DeployCompose triggers a deployment for the given Compose ID.
+func (c *Client) DeployCompose(ctx context.Context, composeID string) error {
+	payload := map[string]any{
+		"composeId": composeID,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/compose.deploy", payload, nil); err != nil {
+		return fmt.Errorf("dokploy deploy compose: %w", err)
+	}
+	return nil
+}
+
 // SaveBuildType configures the build type (e.g. dockerfile) on a Dokploy application.
 func (c *Client) SaveBuildType(ctx context.Context, applicationID, buildType, dockerfile, dockerContextPath string) error {
 	payload := map[string]any{

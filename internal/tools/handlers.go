@@ -138,6 +138,24 @@ func (h *Handler) RegisterAll(s *server.MCPServer) {
 	)
 
 	s.AddTool(
+		mcp.NewTool("dokploy_provision_compose",
+			mcp.WithDescription("Create a Dokploy Docker Compose service, link GitHub App repo, configure Cloudflare DNS + Let's Encrypt SSL, and optionally deploy"),
+			mcp.WithString("project_id", mcp.Required(), mcp.Description("Dokploy project ID")),
+			mcp.WithString("name", mcp.Required(), mcp.Description("Compose service display name")),
+			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'nezo' for nezo.wstorm.com.br)")),
+			mcp.WithString("owner", mcp.Required(), mcp.Description("GitHub repository owner")),
+			mcp.WithString("repo", mcp.Required(), mcp.Description("GitHub repository name")),
+			mcp.WithString("service_name", mcp.Description("Docker Compose service name to expose (default: 'web')")),
+			mcp.WithNumber("port", mcp.Description("Container port exposed by the service (default: 80)")),
+			mcp.WithString("branch", mcp.Description("Git branch (default: 'main')")),
+			mcp.WithString("compose_path", mcp.Description("Path to docker-compose.yml (default: './docker-compose.yml')")),
+			mcp.WithBoolean("proxied", mcp.Description("Enable Cloudflare proxy (default: false)")),
+			mcp.WithBoolean("deploy", mcp.Description("Trigger immediate deployment (default: true)")),
+		),
+		h.handleDokployProvisionCompose,
+	)
+
+	s.AddTool(
 		mcp.NewTool("cloudflare_upsert_dns",
 			mcp.WithDescription("Create or update a Cloudflare DNS A record pointing to SERVER_PUBLIC_IP"),
 			mcp.WithString("subdomain", mcp.Required(), mcp.Description("Subdomain label (e.g. 'app' for app.example.com)")),
@@ -416,6 +434,84 @@ func (h *Handler) handleDokployConfigureApp(ctx context.Context, req mcp.CallToo
 		"dockerfile":          dockerfile,
 		"docker_context_path": dockerContextPath,
 		"status":              "configured",
+	})
+}
+
+func (h *Handler) handleDokployProvisionCompose(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	projectID, err := req.RequireString("project_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	name, err := req.RequireString("name")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	subdomain, err := req.RequireString("subdomain")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	owner, err := req.RequireString("owner")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	repo, err := req.RequireString("repo")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	subdomain = strings.ToLower(strings.TrimSpace(subdomain))
+	if err := ValidateSubdomain(subdomain); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	serviceName := req.GetString("service_name", "web")
+	port := req.GetInt("port", 80)
+	branch := req.GetString("branch", "main")
+	composePath := req.GetString("compose_path", "./docker-compose.yml")
+	proxied := req.GetBool("proxied", false)
+	deploy := req.GetBool("deploy", true)
+
+	cfg, _, dp, cf := h.resolve(ctx)
+	appName := SanitizeSlug(name)
+	comp, err := dp.CreateCompose(ctx, projectID, name, appName, "")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	providers, err := dp.ListGitHubProviders(ctx)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if len(providers) == 0 {
+		return mcp.NewToolResultError("no GitHub providers configured in Dokploy"), nil
+	}
+	if err := dp.UpdateComposeGitHub(ctx, comp.ComposeID, providers[0].GitHubID, owner, repo, branch, composePath); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	fqdn := fmt.Sprintf("%s.%s", subdomain, cfg.CloudflareBaseDomain)
+	dnsRecord, err := cf.UpsertARecord(ctx, fqdn, cfg.ServerPublicIP, proxied)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	dom, err := dp.CreateComposeDomain(ctx, comp.ComposeID, serviceName, fqdn, port, true)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	if deploy {
+		if err := dp.DeployCompose(ctx, comp.ComposeID); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+	}
+
+	return jsonResult(map[string]any{
+		"compose":    comp,
+		"dns_record": dnsRecord,
+		"domain":     dom,
+		"deployed":   deploy,
+		"url":        "https://" + fqdn,
 	})
 }
 
